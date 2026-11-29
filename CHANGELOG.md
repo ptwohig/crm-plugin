@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+### Added
+- Notes may carry documents: an optional `attachment` (the report PDF case) plus up to 20 extra `files` (photos), stored in the server's blob store under `crm-notes/`, deleted with the note, and cleaned up by the uninstall purge
+- A member download for any note's files at `GET /api/mail/crm/notes/:workspaceUid/:uid/file` (per extra file with `?file=N`), permission-checked like any workspace read
+- An integration API scope and endpoint for writing them: `ApiKeyScope.NOTES` and `POST /api/mail/crm/integrations/:workspaceUid/notes` (`{ email, body, attachment?, files? }`, files by base64, at most 8 MB each and 24 MB together) - the note is system-authored, lands on the contact's timeline, and the endpoint answers `{ noteUid, contactUid, files }` with the count actually stored
+- The notes panel renders every attached file as its own download link
+
 ## [0.4.0] - 2026-11-05
 
 ### Added
