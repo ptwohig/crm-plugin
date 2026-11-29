@@ -1021,8 +1021,8 @@ export const testWebhook = (workspaceUid: string, uid: string): Promise<{ status
     apiFetch(`/mail/crm/webhooks/${enc(workspaceUid)}/${enc(uid)}/test`, json("POST"));
 export const webhookDeliveries = (workspaceUid: string, uid: string): Promise<WebhookDelivery[]> => apiFetch(`/mail/crm/webhooks/${enc(workspaceUid)}/${enc(uid)}/deliveries`);
 
-export type ApiKeyScope = "contacts" | "subscriptions" | "events";
-export const API_KEY_SCOPES: readonly ApiKeyScope[] = ["contacts", "subscriptions", "events"];
+export type ApiKeyScope = "contacts" | "subscriptions" | "events" | "notes";
+export const API_KEY_SCOPES: readonly ApiKeyScope[] = ["contacts", "subscriptions", "events", "notes"];
 
 export interface ApiKey extends Stored {
     workspaceUid: string;

@@ -32,6 +32,7 @@ const SCOPE_LABELS: Record<ApiKeyScope, string> = {
     contacts: "Add and update contacts",
     subscriptions: "Subscribe and unsubscribe",
     events: "Report events",
+    notes: "Add notes with attachments",
 };
 
 /** A secret or key shown once, to copy now. */
