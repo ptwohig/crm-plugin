@@ -28,3 +28,4 @@ test\.dir/
 openapi.*
 junit.xml
 package-lock.json
+*.tgz
