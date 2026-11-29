@@ -454,20 +454,24 @@ export function integrationSuite(ctx: CrmTestContext): void {
             }
 
             // One note with an attached file: the contact is created if the address is new, the note is on their
-            // timeline, and the file sits in the blob store, downloadable by members.
+            // timeline, and the files sit in the blob store, downloadable by members. Every file gets DISTINCT
+            // bytes, so a swapped download can't pass unnoticed (the off-by-one this guards against shipped once).
             const report = Buffer.from("report bytes", "utf-8").toString("base64");
-            const photoBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]).toString("base64");
+            const photo1Bytes = Buffer.from("photo-one-bytes", "utf-8").toString("base64");
+            const photo2Bytes = Buffer.from("photo-two-bytes", "utf-8").toString("base64");
             const answer = await api("post", "/notes", bearer, {
                 email: "BoatOwner@X.example",
                 body: "Self-inspection report, attached.",
                 attachment: { fileName: "MBW-Self-Inspection-salt-shaker.pdf", contentType: "application/pdf", base64: report },
                 files: [
-                    { fileName: "inlet.jpg", contentType: "image/jpeg", base64: photoBytes },
-                    { fileName: "panel.jpg", contentType: "image/jpeg", base64: photoBytes },
+                    { fileName: "inlet.jpg", contentType: "image/jpeg", base64: photo1Bytes },
+                    { fileName: "panel.jpg", contentType: "image/jpeg", base64: photo2Bytes },
                 ],
             });
             expect(answer.body).toMatchObject({ contactUid: answer.body.contactUid });
             expect(answer.body.noteUid).toMatch(/^[0-9a-f-]{36}$/);
+            // The answer counts the files actually stored: primary + 2 extras.
+            expect(answer.body.files).toBe(3);
             const note = await row("note", answer.body.noteUid);
             expect(note).toMatchObject({
                 workspaceUid,
@@ -480,20 +484,23 @@ export function integrationSuite(ctx: CrmTestContext): void {
             expect(note.attachment.blobKey).toMatch(/^crm-notes\//);
             expect(note.attachment.blobKey.endsWith(".pdf")).toBe(true);
             expect(note.files).toHaveLength(2);
-            expect(note.files[0]).toMatchObject({ fileName: "inlet.jpg", contentType: "image/jpeg", byteSize: 12 });
+            expect(note.files[0]).toMatchObject({ fileName: "inlet.jpg", contentType: "image/jpeg", byteSize: 15 });
             expect(note.files[0].blobKey).toMatch(/^crm-notes\/.*\.jpg$/);
             expect(note.files[1].blobKey).not.toBe(note.files[0].blobKey);
             expect((await ctx.blobStore().get(note.attachment.blobKey)).toString("utf-8")).toBe("report bytes");
-            expect((await ctx.blobStore().get(note.files[0].blobKey)).length).toBe(12);
+            expect((await ctx.blobStore().get(note.files[0].blobKey)).toString("utf-8")).toBe("photo-one-bytes");
             expect(await row("contact", answer.body.contactUid)).toMatchObject({ email: "boatowner@x.example" });
             const timeline = await (await ctx.repo("timelineEvent")).find({ subjectUid: answer.body.contactUid, kind: "note" }, { ignoreACL: true, limit: 10 });
             expect(timeline).toHaveLength(1);
             expect(timeline[0]).toMatchObject({ refUid: answer.body.noteUid });
 
-            // Downloads: the primary file by default, each extra by its index, and a missing index 404s.
-            expect((await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file`, ctx.users.viewer)).body).toBeDefined();
-            expect((await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=0`, ctx.users.viewer)).body).toBeDefined();
-            expect((await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=1`, ctx.users.viewer)).body).toBeDefined();
+            // Downloads: the combined numbering the notes panel renders - 0 = primary, 1.. = extras - and each
+            // index serves the bytes of the file NAME it is listed under.
+            const decode = (chain: any) => Buffer.from(chain.body, "binary").toString("utf-8");
+            expect(decode(await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file`, ctx.users.viewer))).toBe("report bytes");
+            expect(decode(await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=0`, ctx.users.viewer))).toBe("report bytes");
+            expect(decode(await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=1`, ctx.users.viewer))).toBe("photo-one-bytes");
+            expect(decode(await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=2`, ctx.users.viewer))).toBe("photo-two-bytes");
             expect((await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file?file=7`, ctx.users.viewer)).status).toBe(404);
 
             // A plain note: no attachment fields at all (undefined on Mongo; a null column on SQL).

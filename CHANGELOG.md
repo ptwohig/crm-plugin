@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`@Auth([], false)`), so service-core's CSRF origin allow-list - which holds the deployment's own hosts, never the site
   the form is embedded on - can no longer reject a cross-origin submission whose double-submit pair matches
   (`rapidmx/server#13`)
+- Fixed `GET /notes/:uid/file?file=N` answering the wrong file: the parameter now indexes the note's combined file
+  list (0 = the primary attachment, 1.. the extras), matching the numbering the notes panel renders; a swapped
+  download used to hand one file under the previous file's name
 
 ## [0.4.0] - 2026-11-05
 

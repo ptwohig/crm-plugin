@@ -127,8 +127,9 @@ export abstract class BaseNoteRoute extends BaseWorkspaceRecordRoute<CrmNote> {
     }
 
     /**
-     * The note's attached file, as a download, for a member who can read the workspace. `?file=N` (0-based)
-     * addresses one of the extra `files`; without it the primary `attachment` answers (or `files[0]`).
+     * The note's attached file, as a download, for a member who can read the workspace. `?file=N` indexes the note's
+     * combined file list - 0 is the primary `attachment` (or `files[0]` when there is none), 1.. are `files[0]..` -
+     * matching the numbering the notes panel renders. Without the parameter the primary answers.
      */
     @Get("/:workspaceUid/:uid/file")
     public async readFile(
@@ -140,12 +141,14 @@ export abstract class BaseNoteRoute extends BaseWorkspaceRecordRoute<CrmNote> {
     ): Promise<void> {
         await this.requireAccess(user, workspaceUid, WorkspaceAction.READ);
         const record: CrmNote = await this.requireRecord(workspaceUid, uid);
+        const files: NoteAttachment[] = record.files ?? [];
         const indexRaw: unknown = query?.file;
         let attachment: NoteAttachment | undefined;
         if (typeof indexRaw === "string" && /^\d+$/.test(indexRaw)) {
-            attachment = (record.files ?? [])[Number(indexRaw)];
+            const n: number = Number(indexRaw);
+            attachment = n === 0 ? (record.attachment ?? files[0]) : (record.attachment ? files[n - 1] : files[n]);
         } else {
-            attachment = record.attachment ?? (record.files ?? [])[0];
+            attachment = record.attachment ?? files[0];
         }
         if (!attachment || !this.blobStore) {
             throw notFound();
