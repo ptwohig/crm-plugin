@@ -172,7 +172,7 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
      * `GET /notes/:noteUid/file` (the primary) and `GET /notes/:noteUid/file?file=N` (an entry of `files`).
      */
     @Post("/:workspaceUid/notes")
-    public async addNote(@Param("workspaceUid") workspaceUid: string, body: unknown, @Request req: HttpRequest): Promise<{ noteUid: string; contactUid: string }> {
+    public async addNote(@Param("workspaceUid") workspaceUid: string, body: unknown, @Request req: HttpRequest): Promise<{ noteUid: string; contactUid: string; files?: number }> {
         const key: ApiKey = await this.requireKey(req, workspaceUid, ApiKeyScope.NOTES);
         const request: Record<string, unknown> = requireObject(body);
         const email: string = readEmail(request, "email", { required: true })!;
@@ -212,7 +212,14 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
             attachment,
             files,
         });
-        return { noteUid: note.uid, contactUid };
+        // `files` in the answer counts the files the server actually stored (the primary attachment included), so a
+        // caller can tell a bare note from a fully-filed one - the report-note writer logs on a shortfall.
+        const answer: { noteUid: string; contactUid: string; files?: number } = { noteUid: note.uid, contactUid };
+        const storedCount: number = (attachment ? 1 : 0) + files.length;
+        if (storedCount > 0) {
+            answer.files = storedCount;
+        }
+        return answer;
     }
 
     /** One integration-supplied file, decoded, stored in the blob store, as a `NoteAttachment`. */
