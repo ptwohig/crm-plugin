@@ -13,8 +13,7 @@ import {
     PropertyDefinition,
     Task,
     TimelineEvent,
-    WorkspaceMember,
-    createNote,
+    WorkspaceMember,    createNote,
     createTask,
     deleteNote,
     deleteRecord,
@@ -365,33 +364,37 @@ export function Notes({ objectType, uid, notes, onChange }: { objectType: Subjec
                 </form>
             )}
             <ul className="flex flex-col gap-2">
-                {notes.map((note) => (
-                    <li key={note.uid} className="text-sm border border-border rounded-sm p-2 whitespace-pre-wrap">
-                        {note.body}
-                        {note.attachment && (
-                            <a
-                                href={apiUrl(`/mail/crm/notes/${encodeURIComponent(workspace.uid)}/${encodeURIComponent(note.uid)}/file`)}
-                                download={note.attachment.fileName}
-                                className="block text-xs text-accent hover:underline mt-1"
-                            >
-                                {note.attachment.fileName} ({Math.ceil(note.attachment.byteSize / 1024)} kB)
-                            </a>
-                        )}
-                        {canWrite && (
-                            <button
-                                type="button"
-                                aria-label="Delete note"
-                                className="block text-xs text-text-muted hover:text-danger mt-1"
-                                onClick={async () => {
-                                    await deleteNote(workspace.uid, note.uid);
-                                    await onChange();
-                                }}
-                            >
-                                Delete
-                            </button>
-                        )}
-                    </li>
-                ))}
+                {notes.map((note) => {
+                    const files = [...(note.attachment ? [note.attachment] : []), ...(note.files ?? [])];
+                    return (
+                        <li key={note.uid} className="text-sm border border-border rounded-sm p-2 whitespace-pre-wrap">
+                            {note.body}
+                            {files.map((file, index) => (
+                                <a
+                                    key={`${note.uid}:${index}`}
+                                    href={apiUrl(`/mail/crm/notes/${encodeURIComponent(workspace.uid)}/${encodeURIComponent(note.uid)}/file${index > 0 || note.attachment && note.files?.length ? `?file=${index}` : ""}`)}
+                                    download={file.fileName}
+                                    className="block text-xs text-accent hover:underline mt-1"
+                                >
+                                    {file.fileName} ({Math.ceil(file.byteSize / 1024)} kB)
+                                </a>
+                            ))}
+                            {canWrite && (
+                                <button
+                                    type="button"
+                                    aria-label="Delete note"
+                                    className="block text-xs text-text-muted hover:text-danger mt-1"
+                                    onClick={async () => {
+                                        await deleteNote(workspace.uid, note.uid);
+                                        await onChange();
+                                    }}
+                                >
+                                    Delete
+                                </button>
+                            )}
+                        </li>
+                    );
+                })}
             </ul>
         </section>
     );

@@ -9,7 +9,7 @@ import { ApiError, ObjectDecorators, type JWTUser } from "@rapidrest/core";
 import { CrmEventType, recordCrmEvent } from "../automation/Events.js";
 import { ApiKey, ApiKeyScope, CrmContact, CrmNote, CrmObjectType, EmailStatus, MailingList, NoteAttachment, Subscription, SubscriptionStatus } from "../models/types.js";
 import type { BaseContactRoute } from "./BaseContactRoute.js";
-import { NOTE_BLOB_PREFIX, type BaseNoteRoute } from "./BaseNoteRoute.js";
+import { MAX_NOTE_ATTACHMENTS, MAX_NOTE_FILES_BYTES, NOTE_BLOB_PREFIX, type BaseNoteRoute } from "./BaseNoteRoute.js";
 import { hashApiKey } from "./BaseApiKeyRoute.js";
 import { CrmRouteBase } from "./CrmRouteBase.js";
 import { badRequest, isObject, readEmail, readText, requireObject, MAX_LONG_TEXT } from "../util/Validation.js";
@@ -163,12 +163,13 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
     }
 
     /**
-     * Adds a note on the contact of `email` (`notes` scope): `{ email, body, attachment? }` - `attachment` is
-     * `{ fileName, contentType, base64 }` of one file up to `MAX_NOTE_ATTACHMENT_BYTES` decoded. The note is
-     * system-authored, lands on the contact's timeline, and the contact is created when the address is new. A
+     * Adds a note on the contact of `email` (`notes` scope): `{ email, body, attachment?, files? }` - `attachment` is
+     * `{ fileName, contentType, base64 }` of one primary file, `files` an array of the same shape (up to
+     * `MAX_NOTE_ATTACHMENTS`, each up to `MAX_NOTE_ATTACHMENT_BYTES` decoded, `MAX_NOTE_FILES_BYTES` all told). The
+     * note is system-authored, lands on the contact's timeline, and the contact is created when the address is new. A
      * business document in the CRM's books is append-only, so integration keys cannot update or delete notes; the
-     * workspace's own members still can, exactly like their hand-written notes. The file downloads at
-     * `GET /notes/:noteUid/file`.
+     * workspace's own members still can, exactly like their hand-written notes. Files download at
+     * `GET /notes/:noteUid/file` (the primary) and `GET /notes/:noteUid/file?file=N` (an entry of `files`).
      */
     @Post("/:workspaceUid/notes")
     public async addNote(@Param("workspaceUid") workspaceUid: string, body: unknown, @Request req: HttpRequest): Promise<{ noteUid: string; contactUid: string }> {
@@ -177,35 +178,30 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
         const email: string = readEmail(request, "email", { required: true })!;
         const text: string = readText(request, "body", { required: true, max: MAX_LONG_TEXT })!;
         const { uid: contactUid } = await this.upsertContact(workspaceUid, { email });
-
-        let attachment: NoteAttachment | undefined;
-        const rawAttachment: unknown = request.attachment;
-        if (rawAttachment !== undefined && rawAttachment !== null && !isObject(rawAttachment)) {
-            throw badRequest("'attachment' must be an object.");
+        if (!this.blobStore) {
+            throw new ApiError(ApiErrors.INTERNAL_ERROR, 503, "The server has no blob store to keep attachments in.");
         }
-        if (isObject(rawAttachment)) {
-            const fileName: string = readText(rawAttachment, "fileName", { required: true, max: 255 })!;
-            const contentType: string = readText(rawAttachment, "contentType", { required: true, max: 128 })!;
-            if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(contentType)) {
-                throw badRequest("'attachment.contentType' must be a MIME type.");
+
+        const attachment: NoteAttachment | undefined = await this.readOneFile(request.attachment, "'attachment'");
+        const rawFiles: unknown = request.files;
+        if (rawFiles !== undefined && rawFiles !== null && !Array.isArray(rawFiles)) {
+            throw badRequest("'files' must be an array of { fileName, contentType, base64 }.");
+        }
+        const files: NoteAttachment[] = [];
+        let totalBytes: number = attachment?.byteSize ?? 0;
+        for (const entry of (rawFiles as unknown[] | undefined) ?? []) {
+            const file = await this.readOneFile(entry, "'files[]'");
+            if (!file) {
+                continue;
             }
-            const encoded: string = readText(rawAttachment, "base64", { required: true, max: Math.ceil((MAX_NOTE_ATTACHMENT_BYTES * 4) / 3) + 128 })!;
-            const file: Buffer = Buffer.from(encoded, "base64");
-            if (file.length === 0) {
-                throw badRequest("'attachment.base64' must not be empty.");
+            totalBytes += file.byteSize;
+            if (files.length >= MAX_NOTE_ATTACHMENTS) {
+                throw badRequest(`A note may carry at most ${MAX_NOTE_ATTACHMENTS} extra files.`);
             }
-            if (file.length > MAX_NOTE_ATTACHMENT_BYTES) {
-                throw new ApiError(ApiErrors.INVALID_REQUEST, 413, `The attached file must be at most ${Math.floor(MAX_NOTE_ATTACHMENT_BYTES / (1024 * 1024))} MB.`);
+            if (totalBytes > MAX_NOTE_FILES_BYTES) {
+                throw new ApiError(ApiErrors.INVALID_REQUEST, 413, `A note's attachments may weigh at most ${Math.floor(MAX_NOTE_FILES_BYTES / (1024 * 1024))} MB together.`);
             }
-            if (!this.blobStore) {
-                throw new ApiError(ApiErrors.INTERNAL_ERROR, 503, "The server has no blob store to keep the attachment in.");
-            }
-            const safeName: string = fileName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "file";
-            const dot: number = safeName.lastIndexOf(".");
-            const ext: string = dot > -1 ? safeName.slice(dot) : "";
-            const blobKey: string = `${NOTE_BLOB_PREFIX}/${crypto.randomUUID()}${ext}`;
-            await this.blobStore.put(blobKey, file, { contentType });
-            attachment = { blobKey, fileName, contentType, byteSize: file.length };
+            files.push(file);
         }
 
         const note: CrmNote = await this.noteRoute!.addNoteRow(workspaceUid, "", {
@@ -214,8 +210,41 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
             body: text,
             authorUserUid: key.uid,
             attachment,
+            files,
         });
         return { noteUid: note.uid, contactUid };
+    }
+
+    /** One integration-supplied file, decoded, stored in the blob store, as a `NoteAttachment`. */
+    private async readOneFile(raw: unknown, field: string): Promise<NoteAttachment | undefined> {
+        if (raw === undefined || raw === null) {
+            return undefined;
+        }
+        if (!isObject(raw)) {
+            throw badRequest(`${field} must be an object.`);
+        }
+        const fileName: string = readText(raw, "fileName", { required: true, max: 255 })!;
+        const contentType: string = readText(raw, "contentType", { required: true, max: 128 })!;
+        if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(contentType)) {
+            throw badRequest(`${field}.contentType must be a MIME type.`);
+        }
+        const encoded: string = readText(raw, "base64", { required: true, max: Math.ceil((MAX_NOTE_ATTACHMENT_BYTES * 4) / 3) + 128 })!;
+        const file: Buffer = Buffer.from(encoded, "base64");
+        if (file.length === 0) {
+            throw badRequest(`${field}.base64 must not be empty.`);
+        }
+        if (file.length > MAX_NOTE_ATTACHMENT_BYTES) {
+            throw new ApiError(ApiErrors.INVALID_REQUEST, 413, `${field} must be at most ${Math.floor(MAX_NOTE_ATTACHMENT_BYTES / (1024 * 1024))} MB.`);
+        }
+        if (!this.blobStore) {
+            throw new ApiError(ApiErrors.INTERNAL_ERROR, 503, "The server has no blob store to keep the attachment in.");
+        }
+        const safeName: string = fileName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "file";
+        const dot: number = safeName.lastIndexOf(".");
+        const ext: string = dot > -1 ? safeName.slice(dot) : "";
+        const blobKey: string = `${NOTE_BLOB_PREFIX}/${crypto.randomUUID()}${ext}`;
+        await this.blobStore.put(blobKey, file, { contentType });
+        return { blobKey, fileName, contentType, byteSize: file.length };
     }
 
     @Get("/:workspaceUid/lists")

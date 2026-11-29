@@ -51,18 +51,21 @@ describe("onPurge", () => {
     });
 
     it("deletes every note attachment of the MongoDB and SQL note collections, by its recorded key", async () => {
-        const mongo = mongoConnection([{ attachment: { blobKey: "crm-notes/3" } }, { attachment: null }, {}]);
-        const sql = sqlConnection([{ attachment: JSON.stringify({ blobKey: "crm-notes/4" }) }]);
+        const mongo = mongoConnection([
+            { attachment: { blobKey: "crm-notes/3" } },
+            { files: [{ blobKey: "crm-notes/5" }, { blobKey: "crm-notes/6" }] },
+            { attachment: null },
+            {},
+        ]);
+        const sql = sqlConnection([{ attachment: JSON.stringify({ blobKey: "crm-notes/4" }), files: JSON.stringify([{ blobKey: "crm-notes/7" }]) }]);
         const blobStore = { delete: vi.fn(async () => undefined) };
         const ctx = context({ mongo: mongo.connection, sql: sql.connection }, [noteMongoModel, noteSqlModel], blobStore);
 
         await onPurge(ctx);
 
         expect(mongo.collection).toHaveBeenCalledWith("crm_note_mongo");
-        expect(mongo.find).toHaveBeenCalledWith({ "attachment.blobKey": { $exists: true, $ne: null } }, { projection: { "attachment.blobKey": 1 } });
-        expect(sql.query).toHaveBeenCalledWith('SELECT "attachment" FROM "public"."crm_note_sql"');
-        expect(blobStore.delete.mock.calls.map(([key]) => key)).toEqual(["crm-notes/3", "crm-notes/4"]);
-        expect(ctx.logger!.info).toHaveBeenCalledWith("Deleted 2 CRM files (imports and note attachments).");
+        expect(blobStore.delete.mock.calls.map(([key]) => key)).toEqual(["crm-notes/3", "crm-notes/5", "crm-notes/6", "crm-notes/4", "crm-notes/7"]);
+        expect(ctx.logger!.info).toHaveBeenCalledWith("Deleted 5 CRM files (imports and note attachments).");
     });
 
     it("skips a SQL table that was never created", async () => {

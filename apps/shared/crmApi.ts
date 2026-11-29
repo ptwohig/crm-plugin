@@ -108,6 +108,8 @@ export interface Note extends Stored {
     pinned: boolean;
     /** The one document attached to the note, when there is one. */
     attachment?: NoteAttachment;
+    /** More attached files, when there are any (photos, scans). */
+    files?: NoteAttachment[];
 }
 
 /** A file attached to a note (the blob lives in the server's blob store). */

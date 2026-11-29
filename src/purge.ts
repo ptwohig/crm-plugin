@@ -58,7 +58,7 @@ async function readKeys(connection: any, model: PurgeContext["models"][number]):
 async function readNoteAttachmentKeys(connection: any, model: PurgeContext["models"][number]): Promise<string[]> {
     let rows: Record<string, unknown>[];
     if (model.kind === "mongo") {
-        rows = await connection.db.collection(model.name).find({ "attachment.blobKey": { $exists: true, $ne: null } }, { projection: { "attachment.blobKey": 1 } }).toArray();
+        rows = await connection.db.collection(model.name).find({ $or: [{ "attachment.blobKey": { $exists: true, $ne: null } }, { "files.blobKey": { $exists: true, $ne: null } }] }, { projection: { "attachment.blobKey": 1, "files.blobKey": 1 } }).toArray();
     } else {
         const runner: any = connection.createQueryRunner();
         try {
@@ -73,11 +73,19 @@ async function readNoteAttachmentKeys(connection: any, model: PurgeContext["mode
         }
     }
     const keys: string[] = [];
-    for (const row of rows) {
+    for (const raw of rows) {
         // (simple-json carries the object as a string in SQL.)
-        const raw: unknown = typeof row.attachment === "string" && row.attachment ? parseAttachment(row.attachment) : row.attachment;
-        if (typeof raw === "object" && raw !== null && typeof (raw as Record<string, unknown>).blobKey === "string") {
-            keys.push((raw as Record<string, unknown>).blobKey as string);
+        const rawAttachment: unknown = typeof raw.attachment === "string" && raw.attachment ? parseAttachment(raw.attachment) : raw.attachment;
+        if (typeof rawAttachment === "object" && rawAttachment !== null && typeof (rawAttachment as Record<string, unknown>).blobKey === "string") {
+            keys.push((rawAttachment as Record<string, unknown>).blobKey as string);
+        }
+        const rawFiles: unknown = typeof raw.files === "string" && raw.files ? parseAttachment(raw.files) : raw.files;
+        if (Array.isArray(rawFiles)) {
+            for (const file of rawFiles) {
+                if (typeof file === "object" && file !== null && typeof (file as Record<string, unknown>).blobKey === "string") {
+                    keys.push((file as Record<string, unknown>).blobKey as string);
+                }
+            }
         }
     }
     return keys;

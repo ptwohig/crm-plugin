@@ -10,10 +10,24 @@ import { MAX_LONG_TEXT, badRequest, readBoolean, readText } from "../util/Valida
 import { notFound } from "../util/WorkspaceAccess.js";
 import { BaseWorkspaceRecordRoute, WriteContext } from "./BaseWorkspaceRecordRoute.js";
 const { Inject } = ObjectDecorators;
-const { Get, Param, Response, User: AuthUser } = RouteDecorators;
+const { Get, Param, Query, Response, User: AuthUser } = RouteDecorators;
 
 /** The `BlobStore` prefix every note attachment is stored under. */
 export const NOTE_BLOB_PREFIX = "crm-notes";
+
+/** The most files one note may carry. */
+export const MAX_NOTE_ATTACHMENTS = 20;
+/** The most one file's decoded bytes. */
+export const MAX_NOTE_FILE_BYTES = 8 * 1024 * 1024;
+/** The most total decoded bytes one note's attachments may weigh. */
+export const MAX_NOTE_FILES_BYTES = 24 * 1024 * 1024;
+
+/** A file attached to a note, as a row writer (the integration API, an import) supplies it. */
+export interface NoteFileInput {
+    fileName: string;
+    contentType: string;
+    base64: string;
+}
 
 /** The fields a note carries, as a row writer (the integration API, an import) supplies them. */
 export interface NoteRow {
@@ -22,7 +36,10 @@ export interface NoteRow {
     body: string;
     /** The note's author's user uid, or "" when nobody in particular (like an integration key) wrote it. */
     authorUserUid: string;
+    /** One primary document per note (the report PDF of an inspection, say), by the integration API's `attachment`. */
     attachment?: NoteAttachment;
+    /** More attached files, up to `MAX_NOTE_ATTACHMENTS` (inspection photos, paperwork scans). */
+    files?: NoteAttachment[];
 }
 
 /**
@@ -98,6 +115,9 @@ export abstract class BaseNoteRoute extends BaseWorkspaceRecordRoute<CrmNote> {
         if (record.attachment && this.blobStore) {
             await this.blobStore.delete(record.attachment.blobKey).catch(() => undefined);
         }
+        for (const file of record.files ?? []) {
+            await this.blobStore?.delete(file.blobKey).catch(() => undefined);
+        }
     }
 
     protected override listQuery(query: Record<string, unknown>): Record<string, unknown> {
@@ -106,17 +126,27 @@ export abstract class BaseNoteRoute extends BaseWorkspaceRecordRoute<CrmNote> {
             : {};
     }
 
-    /** The note's attached file, as a download, for a member who can read the workspace. */
+    /**
+     * The note's attached file, as a download, for a member who can read the workspace. `?file=N` (0-based)
+     * addresses one of the extra `files`; without it the primary `attachment` answers (or `files[0]`).
+     */
     @Get("/:workspaceUid/:uid/file")
     public async readFile(
         @Param("workspaceUid") workspaceUid: string,
         @Param("uid") uid: string,
+        @Query() query: Record<string, unknown> | undefined,
         @Response res: any,
         @AuthUser user?: JWTUser,
     ): Promise<void> {
         await this.requireAccess(user, workspaceUid, WorkspaceAction.READ);
         const record: CrmNote = await this.requireRecord(workspaceUid, uid);
-        const attachment: NoteAttachment | undefined = record.attachment;
+        const indexRaw: unknown = query?.file;
+        let attachment: NoteAttachment | undefined;
+        if (typeof indexRaw === "string" && /^\d+$/.test(indexRaw)) {
+            attachment = (record.files ?? [])[Number(indexRaw)];
+        } else {
+            attachment = record.attachment ?? (record.files ?? [])[0];
+        }
         if (!attachment || !this.blobStore) {
             throw notFound();
         }
@@ -135,17 +165,30 @@ export abstract class BaseNoteRoute extends BaseWorkspaceRecordRoute<CrmNote> {
 
     /**
      * Creates one note from a row writer (`userUid` "" when nobody in particular wrote it, as the integration API
-     * does), with the same checks and side effects as the API: the timeline entry included, nothing else.
+     * does), with the same checks and side effects as the API: the timeline entry included, nothing else. A note may
+     * carry one primary `attachment` plus up to `MAX_NOTE_ATTACHMENTS` extra `files` (up to `MAX_NOTE_FILES_BYTES`
+     * all told, keys under `crm-notes/`, shapes checked).
      */
     public async addNoteRow(workspaceUid: string, userUid: string, row: NoteRow): Promise<CrmNote> {
         const context: WriteContext = { workspaceUid, user: { uid: userUid } as JWTUser };
         if (row.attachment) {
             await this.requireAttachmentShape(row.attachment);
         }
+        const files: NoteAttachment[] = Array.isArray(row.files) ? row.files : [];
+        if (files.length > MAX_NOTE_ATTACHMENTS) {
+            throw badRequest(`A note may carry at most ${MAX_NOTE_ATTACHMENTS} extra files.`);
+        }
+        const totalBytes = files.reduce((sum, file) => sum + (file.byteSize || 0), 0) + (row.attachment?.byteSize ?? 0);
+        if (totalBytes > MAX_NOTE_FILES_BYTES) {
+            throw badRequest("A note's attachments together weigh too much.");
+        }
+        for (const file of files) {
+            await this.requireAttachmentShape(file);
+        }
         const repo = await this.records();
         const modelClass: any = this.classes[this.model];
         const record: CrmNote = await repo.create(
-            new modelClass({ ...row, workspaceUid, pinned: false }),
+            new modelClass({ ...row, files: files.length > 0 ? files : undefined, workspaceUid, pinned: false }),
             { ignoreACL: true, skipPush: true },
         );
         await this.afterWrite(record, undefined, {}, context);

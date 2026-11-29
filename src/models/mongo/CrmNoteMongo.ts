@@ -57,6 +57,10 @@ export class CrmNoteMongo extends BaseMongoEntity implements CrmNote {
     @Description("The one document attached to the note, when there is one.")
     public attachment?: NoteAttachment;
 
+    @Column({ nullable: true })
+    @Description("More attached files, when there are any (photos, scans).")
+    public files?: NoteAttachment[];
+
     constructor(other?: Partial<CrmNoteMongo>) {
         super(other);
 
@@ -68,6 +72,7 @@ export class CrmNoteMongo extends BaseMongoEntity implements CrmNote {
             this.authorUserUid = other.authorUserUid !== undefined ? other.authorUserUid : this.authorUserUid;
             this.pinned = other.pinned !== undefined ? other.pinned : this.pinned;
             this.attachment = "attachment" in other ? other.attachment : this.attachment;
+            this.files = "files" in other ? other.files : this.files;
         }
     }
 }

@@ -214,6 +214,8 @@ export interface CrmNote extends CrmEntity {
     pinned: boolean;
     /** The one document attached to the note, when there is one (the blob lives in the `BlobStore`). */
     attachment?: NoteAttachment;
+    /** More attached files, when there are any (photos, scans). */
+    files?: NoteAttachment[];
 }
 
 /** A file attached to a `CrmNote`. */
